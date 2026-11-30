@@ -227,7 +227,7 @@ def _build_export_zip(
             except Exception as e:
                 st.warning(f"Could not export {filepath}: {e}")
 
-      return buf.read()
+       return buf.read()
 
 def main() -> None:
     st.title("📊 AI-Powered Student Performance Analytics (PS2)")
