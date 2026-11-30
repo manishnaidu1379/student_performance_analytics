@@ -218,12 +218,11 @@ def _build_export_zip(
             charts_to_export["charts/chart_09_subject_correlation_heatmap.png"] = plot_subject_correlation_heatmap(corr_matrix)
 
        for fname, fig in charts_to_export.items():
-    try:
+        try:
         png_bytes = pio.to_image(fig, format="png", width=1200, height=720, scale=1.5)
         zf.writestr(fname, png_bytes)
-    except Exception as e:
+        except Exception as e:
         st.warning(f"Could not export {fname}: {e}")
-    buf.seek(0)
     return buf.read()
 
 
