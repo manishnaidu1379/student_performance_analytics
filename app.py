@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import html
 import io
 import zipfile
 
@@ -67,6 +69,24 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# Plain column name -> symbol-labelled column name (used only for display/export)
+RISK_LABELS = {
+    "mean_marks": "μ (mean_marks)",
+    "std_marks": "σ (std_marks)",
+    "mean_attendance": "mean_attendance (A)",
+    "trend_slope": "b (trend_slope)",
+    "trend_r2": "R (trend_r2)",
+    "risk_score": "risk_score (w·flags)",
+}
+
+RISK_DISPLAY_COLS = [
+    "student_id", "student_name",
+    "μ (mean_marks)", "σ (std_marks)", "z_score",
+    "mean_attendance (A)", "b (trend_slope)", "R (trend_r2)",
+    "risk_score (w·flags)", "at_risk_flag", "risk_level", "risk_flags",
+    "weakest_subject", "strongest_subject",
+]
+
 
 def _style_risk_level(val: str) -> str:
     if val == "High Risk":
@@ -74,6 +94,32 @@ def _style_risk_level(val: str) -> str:
     if val == "Moderate Risk":
         return "background-color: #FEF3C7; color: #92400E; font-weight: 600;"
     return "background-color: #D1FAE5; color: #065F46; font-weight: 600;"
+
+
+def _style_column(df: pd.DataFrame, func, subset: list[str]):
+    """Styler.map exists in pandas >= 2.1; older versions use applymap."""
+    styler = df.style
+    if hasattr(styler, "map"):
+        return styler.map(func, subset=subset)
+    return styler.applymap(func, subset=subset)
+
+
+def _label_risk_columns(risk_df: pd.DataFrame) -> pd.DataFrame:
+    """Add symbol-labelled column names without breaking if they already exist."""
+    rename = {
+        old: new
+        for old, new in RISK_LABELS.items()
+        if old in risk_df.columns and new not in risk_df.columns
+    }
+    return risk_df.rename(columns=rename)
+
+
+def _get(row: pd.Series, names: tuple[str, ...], default=0.0):
+    """Return the first available field from a row (handles plain or labelled names)."""
+    for n in names:
+        if n in row.index:
+            return row[n]
+    return default
 
 
 def _build_export_zip(
@@ -87,11 +133,11 @@ def _build_export_zip(
     marks_cutoff: float,
     att_cutoff: float,
 ) -> bytes:
-    """Build a ZIP bundle with analytics summary tables (CSV) and chart images (PNG)."""
+    """Build a ZIP bundle with analytics summary tables (CSV) and chart images (PNG/HTML)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
 
-        # ── 1. Cohort KPI Summary Table (not raw data) ────────────────────────
+        # ── 1. Cohort KPI Summary Table ───────────────────────────────────────
         kpi_rows = [
             ("Metric", "PS2 Variable", "Value"),
             ("Total Students", "n", str(kpis["total_students"])),
@@ -107,45 +153,46 @@ def _build_export_zip(
             ("R² (Coefficient of Determination)", "R", str(kpis["R"])),
             ("Pass Rate", "%", str(kpis["pass_rate_pct"]) + "%"),
         ]
-        kpi_csv = "\n".join(",".join(r) for r in kpi_rows)
-        zf.writestr("tables/01_cohort_kpi_summary.csv", kpi_csv)
+        kpi_buf = io.StringIO()
+        csv.writer(kpi_buf, lineterminator="\n").writerows(kpi_rows)
+        zf.writestr("tables/01_cohort_kpi_summary.csv", kpi_buf.getvalue())
 
         # ── 2. Subject-Wise Analytics Table ───────────────────────────────────
-        subj_export = subject_stats[[
+        subj_cols = [
             "subject", "mean_marks", "variance_marks", "std_marks",
             "min_marks", "max_marks", "mean_attendance",
             "att_marks_corr", "trend_slope", "trend_r2", "pass_rate_pct",
-        ]].rename(columns={
-            "mean_marks": "μ (mean_marks)",
-            "variance_marks": "σ² (variance)",
-            "std_marks": "σ (std_dev)",
-            "att_marks_corr": "r (att_marks_corr)",
-            "trend_slope": "b (trend_slope)",
-            "trend_r2": "R (trend_r2)",
-        })
+        ]
+        subj_export = subject_stats[[c for c in subj_cols if c in subject_stats.columns]].rename(
+            columns={
+                "mean_marks": "μ (mean_marks)",
+                "variance_marks": "σ² (variance)",
+                "std_marks": "σ (std_dev)",
+                "att_marks_corr": "r (att_marks_corr)",
+                "trend_slope": "b (trend_slope)",
+                "trend_r2": "R (trend_r2)",
+            }
+        )
         zf.writestr("tables/02_subject_wise_analytics.csv", subj_export.to_csv(index=False))
 
         # ── 3. Assessment Trend Table ─────────────────────────────────────────
-        trend_export = trend_table[[
+        trend_cols = [
             "assessment_order", "assessment", "mean_marks",
             "variance_marks", "std_marks", "mean_attendance", "linear_trend_marks",
-        ]].rename(columns={
-            "mean_marks": "μ (mean_marks)",
-            "variance_marks": "σ² (variance)",
-            "std_marks": "σ (std_dev)",
-            "linear_trend_marks": "ŷ (OLS_trend)",
-        })
+        ]
+        trend_export = trend_table[[c for c in trend_cols if c in trend_table.columns]].rename(
+            columns={
+                "mean_marks": "μ (mean_marks)",
+                "variance_marks": "σ² (variance)",
+                "std_marks": "σ (std_dev)",
+                "linear_trend_marks": "ŷ (OLS_trend)",
+            }
+        )
         zf.writestr("tables/03_assessment_trend_table.csv", trend_export.to_csv(index=False))
 
         # ── 4. Student Risk & Performance Table ───────────────────────────────
-        risk_cols = [
-            "student_id", "student_name",
-            "μ (mean_marks)", "σ (std_marks)", "z_score",
-            "mean_attendance (A)", "b (trend_slope)", "R (trend_r2)",
-            "risk_score (w·flags)", "at_risk_flag", "risk_level", "risk_flags",
-            "weakest_subject", "strongest_subject",
-        ]
-        risk_export = risk_df[[c for c in risk_cols if c in risk_df.columns]]
+        labelled_risk = _label_risk_columns(risk_df)
+        risk_export = labelled_risk[[c for c in RISK_DISPLAY_COLS if c in labelled_risk.columns]]
         zf.writestr("tables/04_student_risk_performance_table.csv", risk_export.to_csv(index=False))
 
         # ── 5. Subject Correlation Matrix ─────────────────────────────────────
@@ -154,34 +201,7 @@ def _build_export_zip(
         # ── 6. Remark Theme Frequency ─────────────────────────────────────────
         zf.writestr("tables/06_remark_theme_frequency.csv", themes_df.to_csv(index=False))
 
-        # ── 7. Symbol → Code → Chart → JSON → Test Mapping Table ─────────────
-        symbol_map = (
-            "Symbol,In code (Python),Python type,Module,Appears in output as,Checked by\n"
-            "x_ijt,df[\"marks\"],Series[float],data_loader,bar and scatter charts,range 0–100; no nulls\n"
-            "a_ij,df[\"attendance_pct\"],Series[float],data_loader,scatter x-axis,range 0–100\n"
-            "n,len(df.student_id.unique()),int,data_loader,\"footnote 'n = ...' in KPI row\",≥ 30 or refuse\n"
-            "μ_j σ_j,compute_subject_stats(df),dict[str float],analytics,\"subject_means — Tab 1 bar chart\",equals hand value on fixture\n"
-            "z_ij,compute_z_scores(df),Series[float],analytics,heat-map / z-score histogram Tab 3,mean ≈ 0  SD ≈ 1\n"
-            "r_j,compute_pearson_correlation(att marks),tuple[float float float],analytics,\"'correlation' + CI — Tab 1 scatter\",in [−1 1]; CI contains r\n"
-            "b_i R²,compute_linear_trend(series),tuple[float float],analytics,trend line on chart — Tab 2,rising fixture → b > 0\n"
-            "w τ A_min,marks_cutoff / att_cutoff / w sliders,float,config (sidebar),README justification — Tab 6 formula,weights sum to 1\n"
-            "R_i,compute_student_risk_table(df),Series[float],analytics,ranked at-risk table — Tab 4,in [0 1]\n"
-            "flag_i,at_risk_flag column in risk_df,Series[bool],analytics,\"at_risk.csv 'n_at_risk' in KPI\",precision and recall vs the generating rule\n"
-        )
-        zf.writestr("tables/08_symbol_to_code_mapping.csv", symbol_map)
-
-        # ── 8. Variable Kind → Software Bridge Table ───────────────────────────
-        bridge = (
-            "Variable kind,Symbols,Becomes in software,PS2 example,Which module owns it\n"
-            "Structural,\"n, k, T\",Shape checks and validation rules,\"'refuse to run with fewer than 30 students'\",data_loader (data_generator.py)\n"
-            "Input,\"x, a\",\"Dataset columns, function arguments, cleaning rules\",\"marks attendance columns; range asserts\",data_loader (data_generator.py)\n"
-            "Derived,\"μ, σ, z, r, b\",\"Pure functions — same input, same output, no side effects\",\"compute_subject_stats() compute_linear_trend()\",analytics (analytics.py)\n"
-            "Parameter,\"w, τ, A_min\",\"Named constants in one config place, never scattered literals\",config.W  config.TAU  sidebar sliders,analytics (shared / sidebar)\n"
-            "Output,\"flag, JSON\",\"Return values, chart axes, JSON keys, report fields\",\"report.json keys; the at-risk table; at_risk_flag column\",report & LLM client (ai_summary.py)\n"
-        )
-        zf.writestr("tables/09_variable_kind_bridge.csv", bridge)
-
-        # ── 9. Attendance vs Performance Student Table ────────────────────────
+        # ── 7. Attendance vs Performance Student Table ────────────────────────
         att_perf = (
             df.groupby(["student_id", "student_name"], as_index=False)
             .agg(
@@ -203,30 +223,68 @@ def _build_export_zip(
         })
         zf.writestr("tables/07_attendance_vs_performance_table.csv", att_perf.to_csv(index=False))
 
-        # ── Chart PNGs ────────────────────────────────────────────────────────
+        # ── 8. Symbol → Code → Chart → JSON → Test Mapping Table ─────────────
+        symbol_map = (
+            "Symbol,In code (Python),Python type,Module,Appears in output as,Checked by\n"
+            "x_ijt,df[\"marks\"],Series[float],data_loader,bar and scatter charts,range 0–100; no nulls\n"
+            "a_ij,df[\"attendance_pct\"],Series[float],data_loader,scatter x-axis,range 0–100\n"
+            "n,len(df.student_id.unique()),int,data_loader,\"footnote 'n = ...' in KPI row\",≥ 30 or refuse\n"
+            "μ_j σ_j,compute_subject_stats(df),dict[str float],analytics,\"subject_means — Tab 1 bar chart\",equals hand value on fixture\n"
+            "z_ij,compute_z_scores(df),Series[float],analytics,heat-map / z-score histogram Tab 3,mean ≈ 0  SD ≈ 1\n"
+            "r_j,compute_pearson_correlation(att marks),tuple[float float float],analytics,\"'correlation' + CI — Tab 1 scatter\",in [−1 1]; CI contains r\n"
+            "b_i R²,compute_linear_trend(series),tuple[float float],analytics,trend line on chart — Tab 2,rising fixture → b > 0\n"
+            "w τ A_min,marks_cutoff / att_cutoff / w sliders,float,config (sidebar),README justification — Tab 6 formula,weights sum to 1\n"
+            "R_i,compute_student_risk_table(df),Series[float],analytics,ranked at-risk table — Tab 4,in [0 1]\n"
+            "flag_i,at_risk_flag column in risk_df,Series[bool],analytics,\"at_risk.csv 'n_at_risk' in KPI\",precision and recall vs the generating rule\n"
+        )
+        zf.writestr("tables/08_symbol_to_code_mapping.csv", symbol_map)
+
+        # ── 9. Variable Kind → Software Bridge Table ──────────────────────────
+        bridge = (
+            "Variable kind,Symbols,Becomes in software,PS2 example,Which module owns it\n"
+            "Structural,\"n, k, T\",Shape checks and validation rules,\"'refuse to run with fewer than 30 students'\",data_loader (data_generator.py)\n"
+            "Input,\"x, a\",\"Dataset columns, function arguments, cleaning rules\",\"marks attendance columns; range asserts\",data_loader (data_generator.py)\n"
+            "Derived,\"μ, σ, z, r, b\",\"Pure functions — same input, same output, no side effects\",\"compute_subject_stats() compute_linear_trend()\",analytics (analytics.py)\n"
+            "Parameter,\"w, τ, A_min\",\"Named constants in one config place, never scattered literals\",config.W  config.TAU  sidebar sliders,analytics (shared / sidebar)\n"
+            "Output,\"flag, JSON\",\"Return values, chart axes, JSON keys, report fields\",\"report.json keys; the at-risk table; at_risk_flag column\",report & LLM client (ai_summary.py)\n"
+        )
+        zf.writestr("tables/09_variable_kind_bridge.csv", bridge)
+
+        # ── Charts (PNG if kaleido is installed, otherwise interactive HTML) ──
         charts_to_export = {
-            "charts/chart_01_subject_mean_variance.png": plot_subject_mean_variance(subject_stats),
-            "charts/chart_02_subject_distributions.png": plot_subject_distributions(df),
-            "charts/chart_03_attendance_vs_marks.png": plot_attendance_vs_marks(df),
-            "charts/chart_04_cohort_linear_trend.png": plot_cohort_linear_trend(trend_table),
-            "charts/chart_05_subject_trends.png": plot_subject_trends(df),
-            "charts/chart_06_risk_quadrant.png": plot_risk_quadrant(risk_df, marks_cutoff, att_cutoff),
-            "charts/chart_07_risk_distribution.png": plot_risk_distribution(risk_df),
-            "charts/chart_08_attendance_performance_analysis.png": plot_attendance_performance_analysis(df, risk_df),
+            "charts/chart_01_subject_mean_variance": plot_subject_mean_variance(subject_stats),
+            "charts/chart_02_subject_distributions": plot_subject_distributions(df),
+            "charts/chart_03_attendance_vs_marks": plot_attendance_vs_marks(df),
+            "charts/chart_04_cohort_linear_trend": plot_cohort_linear_trend(trend_table),
+            "charts/chart_05_subject_trends": plot_subject_trends(df),
+            "charts/chart_06_risk_quadrant": plot_risk_quadrant(risk_df, marks_cutoff, att_cutoff),
+            "charts/chart_07_risk_distribution": plot_risk_distribution(risk_df),
+            "charts/chart_08_attendance_performance_analysis": plot_attendance_performance_analysis(df, risk_df),
         }
-    if len(subject_stats) >= 2:
-            charts_to_export["charts/chart_09_subject_correlation_heatmap.png"] = (
+        if len(subject_stats) >= 2:
+            charts_to_export["charts/chart_09_subject_correlation_heatmap"] = (
                 plot_subject_correlation_heatmap(corr_matrix)
             )
 
-        for filepath, fig in charts_to_export.items():
+        for base_path, fig in charts_to_export.items():
             try:
-                html_filepath = filepath.replace(".png", ".html")
-                html_bytes = fig.to_html(include_plotlyjs="cdn").encode("utf-8")
-                zf.writestr(html_filepath, html_bytes)
-            except Exception as e:
-                st.warning(f"Could not export {filepath}: {e}")
-    return buf.read()
+                png_bytes = pio.to_image(fig, format="png", width=1200, height=700, scale=2)
+                zf.writestr(base_path + ".png", png_bytes)
+            except Exception:
+                # kaleido missing or failed -> fall back to interactive HTML
+                try:
+                    html_bytes = fig.to_html(include_plotlyjs="cdn").encode("utf-8")
+                    zf.writestr(base_path + ".html", html_bytes)
+                except Exception as e:
+                    st.warning(f"Could not export {base_path}: {e}")
+
+    return buf.getvalue()  # .read() would return b"" because the stream is at EOF
+
+
+@st.cache_data(show_spinner=False)
+def _cached_synthetic(num_students: int, seed: int) -> pd.DataFrame:
+    return generate_synthetic_dataset(num_students=num_students, seed=seed)
+
 
 def main() -> None:
     st.title("📊 AI-Powered Student Performance Analytics (PS2)")
@@ -257,13 +315,16 @@ def main() -> None:
         if data_source == "Upload Custom CSV":
             uploaded_file = st.file_uploader("Upload CSV", type=["csv"])
             if uploaded_file is not None:
-                raw_csv = pd.read_csv(uploaded_file)
-                ok, msg, parsed_df = validate_uploaded_dataframe(raw_csv)
-                if ok:
-                    st.success(msg)
-                    uploaded_df = parsed_df
-                else:
-                    st.error(msg)
+                try:
+                    raw_csv = pd.read_csv(uploaded_file)
+                    ok, msg, parsed_df = validate_uploaded_dataframe(raw_csv)
+                    if ok:
+                        st.success(msg)
+                        uploaded_df = parsed_df
+                    else:
+                        st.error(msg)
+                except Exception as e:
+                    st.error(f"Could not read the CSV file: {e}")
 
         num_students = st.slider("Synthetic Cohort Size (Students)", 15, 60, 30, step=5)
         seed = st.number_input("Random Seed", min_value=1, max_value=9999, value=42, step=1)
@@ -271,7 +332,7 @@ def main() -> None:
         base_df = (
             uploaded_df
             if uploaded_df is not None
-            else generate_synthetic_dataset(num_students=int(num_students), seed=int(seed))
+            else _cached_synthetic(int(num_students), int(seed))
         )
 
         st.divider()
@@ -355,7 +416,7 @@ def main() -> None:
         ]
     )
 
-    # ── Tab 1: Subject-Wise & Correlation ─────────────────────────────────────
+    # ── Tab 1 ─────────────────────────────────────────────────────────────────
     with tab1:
         col_a, col_b = st.columns(2)
         with col_a:
@@ -375,7 +436,7 @@ def main() -> None:
         st.subheader("Subject-Wise Mathematical Summary (μ, σ, r, b, R per subject)")
         st.dataframe(subject_stats, use_container_width=True, hide_index=True)
 
-    # ── Tab 2: Linear Trend Analysis ──────────────────────────────────────────
+    # ── Tab 2 ─────────────────────────────────────────────────────────────────
     with tab2:
         col_t1, col_t2 = st.columns(2)
         with col_t1:
@@ -393,15 +454,15 @@ def main() -> None:
         stu_row = risk_df[risk_df["student_name"] == chosen_student].iloc[0]
 
         sc1, sc2, sc3, sc4, sc5 = st.columns(5)
-        sc1.metric("μ (Mean Marks)", f"{stu_row['mean_marks']:.1f}")
-        sc2.metric("σ (Std Dev)", f"{stu_row['std_marks']:.1f}")
-        sc3.metric("z (z-score)", f"{stu_row.get('z_score', 0.0):.2f}")
-        sc4.metric("b (Trend Slope)", f"{stu_row['trend_slope']:+.2f}")
-        sc5.metric("Risk", stu_row["risk_level"])
+        sc1.metric("μ (Mean Marks)", f"{float(_get(stu_row, ('mean_marks', 'μ (mean_marks)'))):.1f}")
+        sc2.metric("σ (Std Dev)", f"{float(_get(stu_row, ('std_marks', 'σ (std_marks)'))):.1f}")
+        sc3.metric("z (z-score)", f"{float(_get(stu_row, ('z_score',))):.2f}")
+        sc4.metric("b (Trend Slope)", f"{float(_get(stu_row, ('trend_slope', 'b (trend_slope)'))):+.2f}")
+        sc5.metric("Risk", str(stu_row["risk_level"]))
 
         st.plotly_chart(plot_student_trajectory(df, chosen_student), use_container_width=True)
 
-    # ── Tab 3: Attendance vs Performance (NEW) ────────────────────────────────
+    # ── Tab 3 ─────────────────────────────────────────────────────────────────
     with tab3:
         st.subheader("📡 Attendance (A) vs Academic Performance — PS2 Correlation Analysis")
         st.markdown(
@@ -417,6 +478,8 @@ def main() -> None:
 
         st.divider()
         st.subheader("Attendance vs Performance Summary Table (A, μ, σ, z, at-risk flag)")
+        merge_cols = [c for c in ["student_id", "z_score", "at_risk_flag", "risk_level", "risk_flags"]
+                      if c in risk_df.columns]
         att_perf_table = (
             df.groupby(["student_id", "student_name"], as_index=False)
             .agg(
@@ -424,10 +487,7 @@ def main() -> None:
                 mu=("marks", "mean"),
                 sigma=("marks", "std"),
             )
-            .merge(
-                risk_df[["student_id", "z_score", "at_risk_flag", "risk_level", "risk_flags"]],
-                on="student_id", how="left",
-            )
+            .merge(risk_df[merge_cols], on="student_id", how="left")
         )
         att_perf_table["A"] = att_perf_table["A"].round(1)
         att_perf_table["mu"] = att_perf_table["mu"].round(2)
@@ -437,10 +497,10 @@ def main() -> None:
             "mu": "μ (mean marks)",
             "sigma": "σ (std dev)",
         })
-        styled_att = att_perf_table.style.map(_style_risk_level, subset=["risk_level"])
+        styled_att = _style_column(att_perf_table, _style_risk_level, ["risk_level"])
         st.dataframe(styled_att, use_container_width=True, hide_index=True)
 
-    # ── Tab 4: At-Risk Indicators ──────────────────────────────────────────────
+    # ── Tab 4 ─────────────────────────────────────────────────────────────────
     with tab4:
         col_r1, col_r2 = st.columns([1.4, 1])
         with col_r1:
@@ -457,16 +517,11 @@ def main() -> None:
             ["High Risk", "Moderate Risk", "On Track"],
             default=["High Risk", "Moderate Risk", "On Track"],
         )
-        filtered_risk = risk_df[risk_df["risk_level"].isin(tier_filter)]
+        labelled_risk = _label_risk_columns(risk_df)
+        filtered_risk = labelled_risk[labelled_risk["risk_level"].isin(tier_filter)]
 
-        display_cols = [c for c in [
-            "student_id", "student_name",
-            "μ (mean_marks)", "σ (std_marks)", "z_score",
-            "mean_attendance (A)", "b (trend_slope)", "R (trend_r2)",
-            "risk_score (w·flags)", "at_risk_flag", "risk_level", "risk_flags",
-            "weakest_subject", "strongest_subject",
-        ] if c in filtered_risk.columns]
-        styled_risk = filtered_risk[display_cols].style.map(_style_risk_level, subset=["risk_level"])
+        display_cols = [c for c in RISK_DISPLAY_COLS if c in filtered_risk.columns]
+        styled_risk = _style_column(filtered_risk[display_cols], _style_risk_level, ["risk_level"])
         st.dataframe(styled_risk, use_container_width=True, hide_index=True)
 
         st.divider()
@@ -478,11 +533,11 @@ def main() -> None:
         st.markdown(
             "Downloads a **ZIP** containing **9 analytics tables** (as properly labelled CSVs with PS2 "
             "variable names, including the Symbol→Code mapping and Variable Kind Bridge tables from the "
-            "workshop slides) and 8–9 chart images (PNG). This is the complete output of this website."
+            "workshop slides) and 8–9 chart images (PNG, or interactive HTML if `kaleido` is not installed)."
         )
         if st.button("📦 Generate Export ZIP", type="primary"):
             with st.spinner("Building tables and rendering chart images…"):
-                zip_bytes = _build_export_zip(
+                st.session_state["export_zip"] = _build_export_zip(
                     df=df,
                     kpis=kpis,
                     subject_stats=subject_stats,
@@ -493,15 +548,17 @@ def main() -> None:
                     marks_cutoff=float(marks_cutoff),
                     att_cutoff=float(att_cutoff),
                 )
+        # Kept in session_state so the button survives the rerun triggered by clicking download
+        if "export_zip" in st.session_state:
             st.download_button(
                 label="⬇️ Download student_performance_report.zip",
-                data=zip_bytes,
+                data=st.session_state["export_zip"],
                 file_name="student_performance_report.zip",
                 mime="application/zip",
                 use_container_width=True,
             )
 
-    # ── Tab 5: AI-Generated Summaries ─────────────────────────────────────────
+    # ── Tab 5 ─────────────────────────────────────────────────────────────────
     with tab5:
         st.subheader("Cohort AI Performance Summary & Structured Insights")
         ai_result, warn_msg = generate_cohort_ai_summary(
@@ -516,11 +573,12 @@ def main() -> None:
 
         st.caption(f"Generated via: **{ai_result.get('mode', ai_provider)}**")
 
+        exec_summary = html.escape(str(ai_result.get("executive_summary", "")))
         st.markdown(
             f"""
             <div class="summary-card">
                 <h4>📌 Executive Summary</h4>
-                <p>{ai_result.get("executive_summary", "")}</p>
+                <p>{exec_summary}</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -579,7 +637,7 @@ def main() -> None:
         for step in narrative.get("next_steps", []):
             st.write(f"- {step}")
 
-    # ── Tab 6: PS2 Variables & Math ───────────────────────────────────────────
+    # ── Tab 6 ─────────────────────────────────────────────────────────────────
     with tab6:
         st.subheader("🧮 PS2 Variable Map & Mathematical Formulations (Live Values)")
         st.markdown(
@@ -603,8 +661,8 @@ def main() -> None:
                 mu=kpis["mu"],
                 sigma=kpis["sigma"],
                 r=kpis["r"],
-                b=kpis["b"],
-                R=kpis["R"],
+                b=float(kpis["b"]),
+                R=float(kpis["R"]),
                 tau=marks_cutoff,
                 amin=att_cutoff,
                 w_m=w_low_marks,
@@ -642,10 +700,10 @@ def main() -> None:
             st.latex(
                 r"\hat{x} = b \cdot t + c, \quad b = \frac{\sum(t_i - \bar{t})(x_i - \mu)}{\sum(t_i - \bar{t})^2}"
             )
-            st.latex(r"R = 1 - \frac{SS_{res}}{SS_{tot}}")
+            st.latex(r"R^2 = 1 - \frac{SS_{res}}{SS_{tot}}")
             st.write(
-                f"→ ŷ = **{kpis['b']:+.3f}** · t + {kpis['cohort_trend_intercept']:.2f}"
-                f"  |  R² = **{kpis['R']:.4f}**"
+                f"→ ŷ = **{float(kpis['b']):+.3f}** · t + {float(kpis['cohort_trend_intercept']):.2f}"
+                f"  |  R² = **{float(kpis['R']):.4f}**"
             )
 
             st.markdown("**6. At-Risk Flag (output)**")
