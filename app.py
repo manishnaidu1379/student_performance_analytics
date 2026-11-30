@@ -217,11 +217,12 @@ def _build_export_zip(
         if len(subject_stats) >= 2:
             charts_to_export["charts/chart_09_subject_correlation_heatmap.png"] = plot_subject_correlation_heatmap(corr_matrix)
             for filepath, fig in charts_to_export.items():
-              try:
-               png_bytes = pio.to_image(fig, format="png", width=1200, height=720, scale=1.5)
-               zf.writestr(filepath, png_bytes)
-              except Exception as e:
-               st.warning(f"Could not export {filepath}: {e}")
+                try:
+                    html_filepath = filepath.replace(".png", ".html")
+                    html_bytes = fig.to_html(include_plotlyjs="cdn").encode("utf-8")
+                    zf.writestr(html_filepath, html_bytes)
+                except Exception as e:
+                    st.warning(f"Could not export {filepath}: {e}")
             return buf.read()
 
 
