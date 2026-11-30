@@ -219,10 +219,10 @@ def _build_export_zip(
 
     for fname, fig in charts_to_export.items():
         try:
-        png_bytes = pio.to_image(fig, format="png", width=1200, height=720, scale=1.5)
-        zf.writestr(fname, png_bytes)
+         png_bytes = pio.to_image(fig, format="png", width=1200, height=720, scale=1.5)
+         zf.writestr(fname, png_bytes)
         except Exception as e:
-        st.warning(f"Could not export {fname}: {e}")
+         st.warning(f"Could not export {fname}: {e}")
     return buf.read()
 
 
