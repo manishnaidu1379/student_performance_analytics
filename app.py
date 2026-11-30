@@ -214,17 +214,20 @@ def _build_export_zip(
             "charts/chart_07_risk_distribution.png": plot_risk_distribution(risk_df),
             "charts/chart_08_attendance_performance_analysis.png": plot_attendance_performance_analysis(df, risk_df),
         }
-        if len(subject_stats) >= 2:
-            charts_to_export["charts/chart_09_subject_correlation_heatmap.png"] = plot_subject_correlation_heatmap(corr_matrix)
-            for filepath, fig in charts_to_export.items():
-                try:
-                    html_filepath = filepath.replace(".png", ".html")
-                    html_bytes = fig.to_html(include_plotlyjs="cdn").encode("utf-8")
-                    zf.writestr(html_filepath, html_bytes)
-                except Exception as e:
-                    st.warning(f"Could not export {filepath}: {e}")
-            return buf.read()
+       if len(subject_stats) >= 2:
+            charts_to_export["charts/chart_09_subject_correlation_heatmap.png"] = (
+                plot_subject_correlation_heatmap(corr_matrix)
+            )
 
+        for filepath, fig in charts_to_export.items():
+            try:
+                html_filepath = filepath.replace(".png", ".html")
+                html_bytes = fig.to_html(include_plotlyjs="cdn").encode("utf-8")
+                zf.writestr(html_filepath, html_bytes)
+            except Exception as e:
+                st.warning(f"Could not export {filepath}: {e}")
+
+    return buf.read()
 
 def main() -> None:
     st.title("📊 AI-Powered Student Performance Analytics (PS2)")
